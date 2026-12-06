@@ -5,7 +5,7 @@ import { Sidebar } from "@/components/sidebar";
 import { brand } from "@/lib/brand";
 
 function SourceNotice() {
-  return <footer className="mx-auto flex max-w-4xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-4 text-xs text-muted-foreground" aria-label="源码与许可证">
+  return <footer role="contentinfo" className="mx-auto flex max-w-4xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-4 text-xs text-muted-foreground" aria-label="源码与许可证">
     <span>© 2026 allinopc · {brand.fullName}</span>
     <a className="underline underline-offset-4" href={brand.sourceUrl} target="_blank" rel="noopener noreferrer">获取源代码</a>
     <a className="underline underline-offset-4" href={brand.licenseUrl} target="_blank" rel="noopener noreferrer">AGPL-3.0 · 允许依许可再分发</a>

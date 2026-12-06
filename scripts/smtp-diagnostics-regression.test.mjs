@@ -3,31 +3,11 @@ import { test } from "node:test";
 import nodemailer from "nodemailer";
 import { createServer as createTcpServer } from "node:net";
 import { once } from "node:events";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, unlinkSync, rmdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createEphemeralTlsFixture } from "./smtp-tls-fixture.mjs";
 import { describeSendStatus, describeSendError, smtpReceiptSummary, sendReceiptFields, escapeSendLogCsvCell } from "../src/lib/send-queue/error-catalog.ts";
 import { sendEmail, SMTP_SEND_DEADLINE_MS, SMTP_SOCKET_TIMEOUT_MS } from "../src/lib/mailer.ts";
 import { createServer as createTlsServer, TLSSocket, createSecureContext } from "node:tls";
 
-// Generate a short-lived TLS identity for this isolated test process only.
-// No shared private key is stored in the repository or trusted by production.
-function createEphemeralTlsFixture() {
-  const directory = mkdtempSync(join(tmpdir(), "letterdesk-smtp-tls-"));
-  const privateKeyPath = join(directory, "key.pem"), certificatePath = join(directory, "cert.pem");
-  try {
-    execFileSync("openssl", ["req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", privateKeyPath, "-out", certificatePath, "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-days", "1"], { stdio: "pipe", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
-    return { key: readFileSync(privateKeyPath), cert: readFileSync(certificatePath) };
-  } catch {
-    throw new Error("Generating the isolated SMTP TLS fixture requires OpenSSL on PATH.");
-  } finally {
-    for (const file of [privateKeyPath, certificatePath]) {
-      try { unlinkSync(file); } catch (error) { if (!["ENOENT", "EBUSY", "EPERM"].includes(error.code)) throw error; }
-    }
-    try { rmdirSync(directory); } catch (error) { if (!["ENOENT", "EBUSY", "EPERM", "ENOTEMPTY"].includes(error.code)) throw error; }
-  }
-}
 const { key: tlsKey, cert: tlsCert } = createEphemeralTlsFixture();
 
 const key = Buffer.alloc(32, 31).toString("base64");

@@ -7,13 +7,14 @@ import { sendEmail, testConnection, createSmtpDeadline } from "../src/lib/mailer
 import { storeAccountProxy } from "../src/lib/account-proxy.ts";
 import { encryptCredential } from "../src/lib/credentials.ts";
 import nodemailer from "nodemailer";
-import { readFileSync } from "node:fs";
+import { createEphemeralTlsFixture } from "./smtp-tls-fixture.mjs";
 import { createServer as createTlsServer, TLSSocket, createSecureContext } from "node:tls";
 
 process.env.CREDENTIAL_ENCRYPTION_KEY = Buffer.alloc(32, 64).toString("base64");
 const smtpSecret = "synthetic-smtp-secret";
 const syntheticAccount = { id: "proxy-smtp", userId: "proxy-owner", name: "Synthetic", email: "sender@example.invalid", host: "smtp.synthetic.invalid", port: 2525, secure: false, authUser: "sender@example.invalid", authPass: encryptCredential(smtpSecret, { userId: "proxy-owner", purpose: "smtp" }), replyTo: null };
 const sockets = new Set();
+let tlsFixture;
 async function localServer(handle) {
   const server = createServer(socket => {
     sockets.add(socket); socket.on("error", () => {}); socket.once("close", () => sockets.delete(socket)); handle(socket);
@@ -141,10 +142,8 @@ await test("SOCKS5 denies wrong auth, rejects downgrade and validates UTF-8 cred
 });
 
 async function smtpServer({ authCode = 235, disconnectAfterData = false, tlsMode = "", reflect = "" } = {}) {
-  // Reuse the existing public synthetic key/cert fixture without executing its test module.
-  const fixture = readFileSync(new URL("./smtp-diagnostics-regression.test.mjs", import.meta.url), "utf8");
-  const key = fixture.match(/const tlsKey = `([\s\S]*?)`;/)[1];
-  const cert = fixture.match(/const tlsCert = `([\s\S]*?)`;/)[1];
+  tlsFixture ??= createEphemeralTlsFixture();
+  const { key, cert } = tlsFixture;
   let accepted = 0, seenSni;
   const handle = initial => {
     let socket = initial, buffer = "", inData = false;
