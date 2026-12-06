@@ -12,7 +12,10 @@ WORKDIR /app
 ARG PRISMA_SCHEMA_FILE
 ENV PRISMA_SCHEMA_FILE=$PRISMA_SCHEMA_FILE
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 make g++ openssl \
+    python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+# SMTP regression tests generate an ephemeral certificate instead of storing a key.
+RUN apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends openssl \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 # postinstall may generate Prisma: provide its offline config and selected schema.
