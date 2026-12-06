@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { before, after, test } from "node:test";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { tmpdir } from "node:os";
+import { dirname, resolve, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
+import { enqueueTestMail } from "../src/lib/test-mail.ts";
+import { createSendQueue } from "../src/lib/send-queue/engine.ts";
+import { encryptCredential } from "../src/lib/credentials.ts";
+const run = promisify(execFile), root = resolve(dirname(fileURLToPath(import.meta.url)), ".."), directory = await mkdtemp(join(tmpdir(), "email-security-db-test-mail-")), url = `file:${join(directory, "db.sqlite").replaceAll("\\", "/")}`;
+process.env.DATABASE_URL = url; process.env.DOTENV_CONFIG_PATH = join(directory, "missing.env"); process.env.SEND_QUEUE_DISABLED = "1"; process.env.CREDENTIAL_ENCRYPTION_KEY = Buffer.alloc(32, 91).toString("base64");
+let db, api, accountId, now, sequence = 0;
+const userId = "test-mail-owner", foreign = "test-mail-foreign";
+const input = (extra = {}) => ({ requestId: "synthetic_request_" + String(++sequence).padStart(4, "0"), accountId, to: "recipient@example.invalid", subject: "Synthetic test", html: "<p>Synthetic</p>", replyTo: "reply@example.invalid", ...extra });
+before(async () => {
+  const schema = (await readFile(join(root, "prisma/schema.sqlite.prisma"), "utf8")).replace(/output\s*=\s*"\.\.\/src\/generated\/prisma"/, 'output = "./client"');
+  await writeFile(join(directory, "schema.prisma"), schema); await writeFile(join(directory, "config.mjs"), `export default ${JSON.stringify({ schema: join(directory, "schema.prisma"), datasource: { url } })}`);
+  for (const args of [["generate"], ["db", "push"]]) await run(process.execPath, [join(root, "node_modules/prisma/build/index.js"), ...args, "--config", join(directory, "config.mjs")], { cwd: directory, env: process.env, timeout: 60000, maxBuffer: 2 * 1024 * 1024 });
+  const { PrismaClient } = await import(pathToFileURL(join(directory, "client/client.ts")).href); db = new PrismaClient({ adapter: new PrismaBetterSqlite3({ url, timeout: 100 }) });
+  for (const id of [userId, foreign]) await db.user.create({ data: { id, email: id + "@example.invalid", password: "synthetic" } });
+  const account = await db.account.create({ data: { userId, name: "Synthetic", email: "sender@example.invalid", host: "smtp.example.invalid", authUser: "synthetic", authPass: encryptCredential("synthetic-secret", { userId, purpose: "smtp" }), enabled: false } }); accountId = account.id; now = new Date();
+  globalThis.__securityDb = db; globalThis.__securityUser = { id: userId }; api = await import("../src/app/api/send/test/route.ts");
+});
+after(async () => { await db?.$disconnect(); });
+test("test-mail endpoint refuses disabled, foreign, busy, zero-quota and blacklisted sends before queue creation", async () => {
+  await assert.rejects(enqueueTestMail(db, userId, input(), now), e => e.status === 409);
+  await assert.rejects(enqueueTestMail(db, foreign, input(), now), e => e.status === 404);
+  await db.account.update({ where: { id: accountId }, data: { enabled: true, dailyLimit: 0 } });
+  await assert.rejects(enqueueTestMail(db, userId, input(), now), e => e.status === 429);
+  await db.account.update({ where: { id: accountId }, data: { dailyLimit: 500, sendOwner: "synthetic-flight", sendLeaseUntil: new Date(now.getTime() + 60000) } });
+  await assert.rejects(enqueueTestMail(db, userId, input(), now), e => e.status === 409);
+  await db.account.update({ where: { id: accountId }, data: { sendOwner: null, sendLeaseUntil: null } });
+  await db.blacklist.create({ data: { userId, type: "email", value: "recipient@example.invalid" } });
+  await assert.rejects(enqueueTestMail(db, userId, input(), now), e => e.status === 409);
+  await db.blacklist.deleteMany({ where: { userId } });
+  assert.equal(await db.task.count(), 0); assert.equal(await db.sendRecord.count(), 0);
+});
+test("accepted test mail is idempotent queued work, shares quota and records result through normal transport", async () => {
+  const request = input(); const first = await enqueueTestMail(db, userId, request, now), replay = await enqueueTestMail(db, userId, request, now);
+  assert.equal(first.status, "queued"); assert.equal(replay.replayed, true); assert.equal(first.taskId, replay.taskId); assert.equal(await db.task.count(), 1); assert.equal(await db.sendRecord.count(), 1);
+  await assert.rejects(enqueueTestMail(db, userId, { ...request, subject: "Different" }, now), e => e.status === 409);
+  let calls = 0; const queue = createSendQueue({ db, clock: () => now, resolveAttachments: async () => [], track: html => html, transport: async (_account, to, subject, _html, _text, replyTo) => { calls++; assert.equal(to, request.to); assert.equal(subject, request.subject); assert.equal(replyTo, request.replyTo); return { success: true, status: "success", uncertain: false, smtp: { phase: "DATA", responseCode: 250, messageId: "<synthetic-test@example.invalid>" } }; } });
+  await queue.tick(); assert.equal(calls, 1); assert.equal((await db.sendRecord.findUnique({ where: { id: first.recordId } })).status, "success"); assert.equal((await db.account.findUnique({ where: { id: accountId } })).todaySent, 1);
+  await queue.tick(); assert.equal(calls, 1); assert.equal((await enqueueTestMail(db, userId, request, now)).status, "success");
+  await db.task.delete({ where: { id: first.taskId } }); await assert.rejects(enqueueTestMail(db, userId, request, now), e => e.status === 409);
+});
+test("test mail rechecks blacklist immediately before dispatch and never reports acceptance as delivery success", async () => {
+  now = new Date(now.getTime() + 5000); const request = input(), result = await enqueueTestMail(db, userId, request, now); await db.blacklist.create({ data: { userId, type: "domain", value: "example.invalid" } });
+  let called = false; const queue = createSendQueue({ db, clock: () => now, resolveAttachments: async () => [], track: html => html, transport: async () => { called = true; throw new Error("must not send"); } });
+  await queue.tick(); assert.equal(called, false); const record = await db.sendRecord.findUnique({ where: { id: result.recordId } }); assert.equal(record.status, "failed"); assert.equal(record.smtpCode, "RECIPIENT_BLACKLISTED"); await db.blacklist.deleteMany({ where: { userId } });
+  const response = await api.POST(new Request("http://localhost/api/send/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input()) }));
+  assert.ok([202, 429].includes(response.status)); if (response.status === 202) { const body = await response.json(); assert.equal(body.accepted, true); assert.equal(body.status, "queued"); assert.equal(Object.hasOwn(body, "success"), false); }
+});
+test("archiving a frozen task preserves queued work and unknown evidence through delivery, reset and resume", async () => {
+  now = new Date(now.getTime() + 10000);
+  await db.account.update({ where: { id: accountId }, data: { enabled: true, nextAvailableAt: null, sendOwner: null, sendLeaseUntil: null } });
+  const queued = await enqueueTestMail(db, userId, input(), now);
+  const original = await db.sendRecord.findUniqueOrThrow({ where: { id: queued.recordId } });
+  const unknownId = "synthetic-archive-unknown";
+  await db.sendRecord.create({ data: { id: unknownId, taskId: queued.taskId, userId, contactEmail: "unknown@example.invalid", status: "unknown", dedupeKey: "synthetic-archive-unknown-dedupe", payload: original.payload, variablesSnapshot: "{}", smtpCode: "LEASE_EXPIRED" } });
+  await db.task.update({ where: { id: queued.taskId }, data: { totalCount: 2, unknownCount: 1 } });
+  const logs = await import("../src/app/api/logs/route.ts");
+  const archive = () => logs.DELETE(new Request("http://localhost/api/logs?taskId=" + queued.taskId, { method: "DELETE" }));
+  const first = await (await archive()).json(); assert.equal(first.archived, 1); assert.equal(first.skippedActive, 1);
+  assert.equal((await db.sendRecord.findUniqueOrThrow({ where: { id: queued.recordId } })).archivedAt, null);
+  let calls = 0;
+  const queue = createSendQueue({ db, clock: () => now, resolveAttachments: async () => [], track: html => html, transport: async () => { calls++; return { success: true, status: "success", uncertain: false, smtp: { phase: "DATA", responseCode: 250, messageId: "<synthetic-archive@example.invalid>" } }; } });
+  await queue.run(queued.taskId);
+  const delivered = await db.task.findUniqueOrThrow({ where: { id: queued.taskId } });
+  assert.equal(calls, 1); assert.equal(delivered.totalCount, 2); assert.equal(delivered.sentCount, 1); assert.equal(delivered.unknownCount, 1); assert.equal(delivered.status, "needs_review");
+  assert.equal((await (await archive()).json()).archived, 1);
+  now = new Date(now.getTime() + 5000);
+  await queue.control(queued.taskId, userId, "reset"); await queue.start(queued.taskId, userId); await queue.run(queued.taskId);
+  assert.equal(calls, 1); assert.equal(await db.sendRecord.count({ where: { taskId: queued.taskId } }), 2);
+  const evidence = await db.sendRecord.findUniqueOrThrow({ where: { id: unknownId } }); assert.equal(evidence.status, "unknown"); assert.equal(evidence.smtpCode, "LEASE_EXPIRED"); assert.ok(evidence.archivedAt);
+});
+test("test mail rejects malformed and oversized requests without echoing credentials or recipients", async () => {
+  for (const patch of [{ requestId: "short" }, { to: "one@example.invalid,two@example.invalid" }, { subject: "bad\r\nheader" }]) await assert.rejects(enqueueTestMail(db, userId, input(patch), now), e => e.status === 400);
+  const request = new Request("http://localhost/api/send/test", { method: "POST", body: JSON.stringify({ ...input(), html: "x".repeat(512 * 1024) }) }); assert.equal((await api.POST(request)).status, 413);
+});

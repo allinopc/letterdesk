@@ -1,0 +1,38 @@
+见信 Letterdesk
+
+Copyright (c) 2026 allinopc and Letterdesk contributors.
+
+This distribution is a modified version of email-web, originally published at:
+https://github.com/sean198604/email-web
+Upstream baseline: ce1e57ef2465e608c1733147ced1745aa07b7c9c
+
+The upstream copyright notice is:
+Copyright (c) 2026 sean198604
+
+The original upstream MIT license is preserved verbatim in LICENSE-MIT. The
+upstream portions retain their original MIT permissions. Third-party packages
+and separately identified assets remain subject to their respective licenses.
+
+Letterdesk modifications, dated December 6, 2026, include its brand and interface,
+contact import and pagination, credential and session protection, SMTP diagnostics
+and proxy management, template variables, durable sending and retry workflows,
+account management and activity times, and their associated tests and deployment
+configuration. These modifications and the combined distribution as a whole are
+provided under GNU Affero General Public License version 3 only (AGPL-3.0-only),
+as set out in LICENSE. No noncommercial restriction is added.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, version 3 of the License.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See LICENSE for the full terms.
+
+Corresponding source for this release:
+https://github.com/allinopc/letterdesk
+
+If you deploy a modified version for remote users, provide access to the
+corresponding source for the version you actually run and update the interface
+source link accordingly. Runtime credentials, contact databases, private mail
+content, and backups are not distributed with this source snapshot.

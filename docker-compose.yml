@@ -1,0 +1,52 @@
+services:
+  email-web:
+    build:
+      context: .
+      args:
+        # 本地构建生成 SQLite 客户端（与本地 sqlite 库匹配）；平台部署不要传此参数
+        PRISMA_SCHEMA_FILE: "prisma/schema.sqlite.prisma"
+    image: email-web:latest
+    container_name: email-web
+    ports:
+      - "5051:5051"
+    environment:
+      NODE_ENV: production
+      PORT: "5051"
+      DATABASE_URL: "file:/app/data/dev.db"
+      # 本地使用 SQLite schema；平台部署由平台注入的 schema.prisma（postgresql）生效
+      PRISMA_SCHEMA_FILE: "prisma/schema.sqlite.prisma"
+      # JWT 签名密钥：从 .env 读取（openssl rand -base64 48 生成），请勿在此硬编码
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (at least 32 characters)}
+      # 独立随机32字节base64主密钥，生成后须持久保管，不可随重启更换
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?Set CREDENTIAL_ENCRYPTION_KEY in .env}
+      # 通过 http://(非 HTTPS) 访问时必须设为 false，否则浏览器拒绝保存登录 cookie
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      # 管理员引导：用该邮箱 + 密码注册，自动成为管理员(role=admin)，从 .env 读取，请勿硬编码
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      # 管理员密码：从 .env 读取，请勿在此硬编码
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      # 邮件追踪基址：本地用 localhost:5051；公网部署填写自己的 HTTPS 域名
+      APP_URL: ${APP_URL:-http://localhost:5051}
+      # AI 介绍信：DeepSeek（OpenAI 兼容协议），从 .env 读取，请勿硬编码
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com/v1}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      # 私网AI端点必须精确列出，默认空值禁止访问私网
+      AI_PRIVATE_BASE_URL_ALLOWLIST: ${AI_PRIVATE_BASE_URL_ALLOWLIST:-}
+      # 发送队列依赖常驻Node进程，不适用于请求结束即休眠的环境
+      SEND_QUEUE_DISABLED: ${SEND_QUEUE_DISABLED:-0}
+      SEND_QUEUE_TICK_MS: ${SEND_QUEUE_TICK_MS:-1000}
+    volumes:
+      # SQLite 数据持久化（容器内写入，不随容器销毁丢失）
+      - email_data:/app/data
+    restart: unless-stopped
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:5051/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+volumes:
+  email_data:

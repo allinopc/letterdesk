@@ -1,0 +1,306 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==================== 用户 ====================
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  password  String
+  role      String   @default("user")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  accounts    Account[]
+  proxies     ProxyEndpoint[]
+  groups      ContactGroup[]
+  contacts    Contact[]
+  templates   Template[]
+  tasks       Task[]
+  sendRecords SendRecord[]
+  blacklist   Blacklist[]
+  auditLogs   AuditLog[]
+  setting     Setting?
+  templateVariableSet TemplateVariableSet?
+  sessionRevocations SessionRevocation[]
+  accountGroups AccountGroup[]
+  accountCheckSettings AccountCheckSettings?
+}
+
+model SessionRevocation {
+  tokenHash String @id
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+  @@index([userId])
+}
+
+model AuthRateLimit {
+  key String @id
+  count Int @default(0)
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+model AccountGroup {
+  id String @id @default(cuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  accounts Account[]
+
+  @@unique([userId, name])
+}
+
+model AccountCheckSettings {
+  userId String @id
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  checkAfterSave Boolean @default(true)
+  autoEnableOnPass Boolean @default(true)
+  periodicEnabled Boolean @default(false)
+  intervalMinutes Int @default(60)
+  updatedAt DateTime @updatedAt
+}
+
+// ==================== 发件账号 ====================
+model Account {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  email         String
+  host          String
+  port          Int      @default(465)
+  secure        Boolean  @default(true)
+  authUser      String
+  authPass      String
+  proxyConfig   String?
+  proxyId       String?
+  proxyEndpoint ProxyEndpoint? @relation(fields: [proxyId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  replyTo       String?
+  dailyLimit    Int      @default(500)
+  hourlyLimit   Int      @default(50)
+  sendInterval  Int      @default(3000)
+  weight        Int      @default(1)
+  todaySent     Int      @default(0)
+  todaySentDate String?
+  hourlySent    Int      @default(0)
+  hourlyWindow  String?
+  quotaVersion  Int      @default(0)
+  nextAvailableAt DateTime?
+  sendOwner     String?
+  sendLeaseUntil DateTime?
+  enabled       Boolean  @default(true)
+  disabledByCheck Boolean @default(false)
+  nextCheckAt DateTime?
+  groupId String?
+  group AccountGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([email, userId])
+  @@index([userId, proxyId])
+  @@index([userId, groupId])
+  @@index([nextCheckAt])
+}
+
+model ProxyEndpoint {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  note        String   @default("")
+  config      String
+  identityKey String
+  enabled     Boolean  @default(true)
+  version     Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  accounts    Account[]
+
+  @@unique([id, userId])
+  @@unique([userId, identityKey])
+  @@index([userId, createdAt])
+}
+
+// ==================== 联系人分组 ====================
+model ContactGroup {
+  id          String      @id @default(cuid())
+  userId      String
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  contacts    Contact[]
+  tasks       Task[]
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@unique([name, userId])
+}
+
+// ==================== 联系人 ====================
+model Contact {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String?
+  email      String
+  tags       String   @default("[]")
+  variables  String   @default("{}")
+  customer   String?
+  groupId    String?
+  group      ContactGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([email, groupId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, groupId, email])
+}
+
+// ==================== 邮件模板 ====================
+model Template {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  subject     String
+  subjectVariants String @default("[]")
+  candidateVariables String @default("[]")
+  htmlContent String
+  textContent String?
+  category    String?
+  variables   String   @default("[]")
+  tasks       Task[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// ==================== 群发任务 ====================
+model Task {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  status        String    @default("draft")
+  templateId    String?
+  template      Template? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  groupId       String?
+  group         ContactGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  tagFilter     String?
+  accountIds    String    @default("[]")
+  strategy      String    @default("round-robin")
+  sendInterval  Int       @default(3000)
+  maxThreads    Int       @default(1)
+  scheduledAt   String?
+  nextRunAt     DateTime?
+  leaseOwner    String?
+  leaseUntil    DateTime?
+  snapshotAt    DateTime?
+  accountCursor Int       @default(0)
+  unknownCount  Int       @default(0)
+  attachments   String    @default("[]")
+  footerHtml    String    @default("")
+  unsubscribeLink Boolean @default(false)
+  totalCount    Int       @default(0)
+  sentCount     Int       @default(0)
+  failCount     Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  sendRecords   SendRecord[]
+
+  @@index([status, nextRunAt])
+  @@index([leaseUntil])
+}
+
+// ==================== 发送记录 ====================
+model SendRecord {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  taskId       String
+  task         Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  contactEmail String
+  contactName  String?
+  customer     String?
+  accountEmail String?
+  status       String
+  errorMessage String?
+  smtpCode String?
+  smtpResponseCode Int?
+  smtpPhase String?
+  smtpResponse String?
+  smtpMessageId String?
+  deliveryChannel String?
+  dedupeKey    String?  @unique
+  payload      String?
+  variablesSnapshot String?
+  attemptOwner String?
+  archivedAt   DateTime?
+  sentAt       DateTime @default(now())
+
+  // ==================== 邮件追踪 ====================
+  openedAt     DateTime? // 首次打开时间（追踪像素加载）
+  openCount    Int       @default(0) // 打开次数（像素加载累计）
+  clickedAt    DateTime? // 首次点击时间
+  clickCount   Int       @default(0) // 链接点击次数（累计）
+  lastClickUrl String? // 最近一次点击的原始链接
+
+  @@index([taskId, status])
+  @@index([userId, sentAt(sort: Desc)])
+  @@index([userId, archivedAt, sentAt(sort: Desc)])
+}
+
+// ==================== 黑名单 ====================
+model Blacklist {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  value     String
+  type      String   @default("email")
+  reason    String?
+  createdAt DateTime @default(now())
+
+  @@unique([value, type, userId])
+}
+
+// ==================== 操作日志 ====================
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  action    String
+  detail    String?
+  level     String   @default("info")
+  createdAt DateTime @default(now())
+}
+
+// User-owned candidates are isolated from credential and application settings.
+model TemplateVariableSet {
+  userId String @id
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  data String @default("[]")
+  version Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ==================== 系统设置 ====================
+model Setting {
+  id        String @id @default(cuid())
+  userId    String @unique
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  data      String @default("{}")
+}
